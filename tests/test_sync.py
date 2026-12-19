@@ -24,6 +24,17 @@ class CompatibilityTests(unittest.TestCase):
     def test_signature_pin(self):
         self.assertEqual(sync.signer_fingerprints('Signer #1 certificate SHA-256 digest: ' + sync.SIGNER + '\n'),[sync.SIGNER])
         self.assertEqual(sync.signer_fingerprints('Signer #1 certificate SHA-1 digest: ffffff\n'),[])
+    def test_modern_apksigner_v2_format(self):
+        output = "V2 Signer: certificate SHA-256 digest: " + sync.SIGNER + "\n"
+        self.assertEqual(sync.signer_fingerprints(output), [sync.SIGNER])
+        self.assertTrue(sync.trusted_signer_output(output))
+    def test_multiple_schemes_with_same_key(self):
+        output = "V2 Signer: certificate SHA-256 digest: " + sync.SIGNER + "\nV3 Signer: certificate SHA-256 digest: " + sync.SIGNER + "\n"
+        self.assertTrue(sync.trusted_signer_output(output))
+    def test_reject_unexpected_signer(self):
+        output = "V2 Signer: certificate SHA-256 digest: " + sync.SIGNER + "\nV3 Signer: certificate SHA-256 digest: " + "0" * 64 + "\n"
+        self.assertFalse(sync.trusted_signer_output(output))
+        self.assertFalse(sync.trusted_signer_output(""))
     def test_never_select_1_6(self):
         future=dict(packageName=ENTRY['pkg'], extensionLib='1.6', versionName='1.6.1')
         entries, errors = sync.candidate_set([ENTRY], {'extensionList': {'extensions':[future]}})

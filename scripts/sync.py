@@ -124,7 +124,15 @@ def candidate_set(archive, upstream):
 
 
 def signer_fingerprints(output):
-    return [s.lower().replace(":", "") for s in re.findall(r"^Signer #\d+ certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)\s*$", output, re.MULTILINE)]
+    # Android Build Tools report either numbered signers or separate signature schemes.
+    pattern = r"^(?:Signer #\d+|V[1-4](?:\.\d+)? Signer(?: #\d+)?:) certificate SHA-256 digest:[ \t]*([0-9A-Fa-f:]+)[ \t]*\r?$"
+    return [s.lower().replace(":", "") for s in re.findall(pattern, output, re.MULTILINE)]
+
+
+def trusted_signer_output(output):
+    # The same certificate can be reported in multiple verified schemes.
+    # Reject empty output and any different certificate (including additional signers).
+    return set(signer_fingerprints(output)) == {SIGNER}
 
 
 def checked_tool(args):
@@ -137,7 +145,7 @@ def checked_tool(args):
 
 def verify(apk_path, entry, apksigner, aapt):
     result = checked_tool([apksigner, "verify", "--print-certs", str(apk_path)])
-    if signer_fingerprints(result.stdout) != [SIGNER]:
+    if not trusted_signer_output(result.stdout):
         raise ValueError(f"APK signer check failed; observed fingerprints: {signer_fingerprints(result.stdout)!r}; output: {result.stdout[:400]!r}")
     result = checked_tool([aapt, "dump", "badging", str(apk_path)])
     match = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", result.stdout, re.MULTILINE)
