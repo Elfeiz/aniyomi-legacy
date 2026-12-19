@@ -1,0 +1,58 @@
+name: Verify and publish legacy catalogue
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 1'
+permissions:
+  contents: write
+concurrency:
+  group: publish-aniyomi-legacy
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Run compatibility tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Set up Android verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          TOOLS="$(find "$SDK/build-tools" -type f -name apksigner | sort -V | tail -1 | xargs dirname)"
+          test -x "$TOOLS/apksigner"
+          test -x "$TOOLS/aapt"
+          echo "ANDROID_BUILD_TOOLS=$TOOLS" >> "$GITHUB_ENV"
+      - name: Check out publication branch
+        run: |
+          git fetch origin repo:refs/remotes/origin/repo
+          git worktree add --detach "$RUNNER_TEMP/legacy-repo" refs/remotes/origin/repo
+      - name: Download and verify legacy APKs
+        run: |
+          python3 scripts/sync.py --out "$RUNNER_TEMP/legacy-dist" --cache "$RUNNER_TEMP/legacy-repo" \
+            --apksigner "$ANDROID_BUILD_TOOLS/apksigner" --aapt "$ANDROID_BUILD_TOOLS/aapt" --workers 8
+          python3 -c 'import json,os; p=os.path.join(os.environ["RUNNER_TEMP"],"legacy-dist","compatibility.json"); x=json.load(open(p)); print("Verified",x["published"],"of",x["candidates"],"candidates")'
+      - name: Publish verified catalogue
+        run: |
+          cp LICENSE "$RUNNER_TEMP/legacy-dist/LICENSE"
+          rsync -a --delete --exclude=.git "$RUNNER_TEMP/legacy-dist/" "$RUNNER_TEMP/legacy-repo/"
+          cd "$RUNNER_TEMP/legacy-repo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No catalogue changes."
+          else
+            git commit -m "Publish verified legacy catalogue"
+            git push origin HEAD:repo
+          fi
