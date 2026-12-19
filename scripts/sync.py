@@ -127,16 +127,22 @@ def signer_fingerprints(output):
     return [s.lower().replace(":", "") for s in re.findall(r"^Signer #\d+ certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)\s*$", output, re.MULTILINE)]
 
 
+def checked_tool(args):
+    try:
+        return subprocess.run(args, check=True, capture_output=True, text=True, timeout=60)
+    except subprocess.CalledProcessError as exc:
+        details = " ".join((exc.stderr or exc.stdout or "no tool output").split())
+        raise ValueError(f"{Path(args[0]).name} exited {exc.returncode}: {details[:900]}") from exc
+
+
 def verify(apk_path, entry, apksigner, aapt):
-    result = subprocess.run([apksigner, "verify", "--print-certs", str(apk_path)],
-                            check=True, capture_output=True, text=True, timeout=60)
+    result = checked_tool([apksigner, "verify", "--print-certs", str(apk_path)])
     if signer_fingerprints(result.stdout) != [SIGNER]:
-        raise ValueError("APK is not signed solely by the pinned Keiyoushi signer")
-    result = subprocess.run([aapt, "dump", "badging", str(apk_path)],
-                            check=True, capture_output=True, text=True, timeout=60)
+        raise ValueError(f"APK signer check failed; observed fingerprints: {signer_fingerprints(result.stdout)!r}; output: {result.stdout[:400]!r}")
+    result = checked_tool([aapt, "dump", "badging", str(apk_path)])
     match = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", result.stdout, re.MULTILINE)
     if not match or (match.group(1), int(match.group(2)), match.group(3)) != (entry["pkg"], entry["code"], entry["version"]):
-        raise ValueError("Signed package/version does not match the catalogue entry")
+        raise ValueError(f"Signed package/version mismatch: {result.stdout.splitlines()[:1]!r}; expected {(entry['pkg'], entry['code'], entry['version'])!r}")
     return result.stdout
 
 
@@ -227,7 +233,9 @@ def main():
                 published.append(public)
                 provenance[public["apk"]] = info
             except Exception as exc:
-                errors.append({"pkg": entry["pkg"], "reason": str(exc)[:300]})
+                errors.append({"pkg": entry["pkg"], "reason": str(exc)[:1000]})
+                if len(errors) <= 12:
+                    print(f"Verification rejected {entry['pkg']}: {str(exc)[:1000]}", flush=True)
             if number % 50 == 0 or number == len(futures):
                 print(f"{number}/{len(futures)} inspected; {len(published)} verified; {len(errors)} omitted", flush=True)
     if len(published) / len(entries) < args.min_success:
